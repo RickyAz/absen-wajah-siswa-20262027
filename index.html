@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Absensi Wajah - SMAN 1 Puding Besar</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Menggunakan CDN unpkg versi 0.22.2 yang stabil -->
     <script src="https://unpkg.com/face-api.js@0.22.2/dist/face-api.min.js"></script>
 </head>
 <body class="bg-gray-100 min-h-screen flex flex-col items-center justify-center p-4">
@@ -38,17 +37,18 @@
         const loadingText = document.getElementById('loading');
         const statusBox = document.getElementById('status-box');
 
-        // Ganti dengan URL Google Apps Script Anda dari Tahap 1
-        const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx34vSD0kBH57EEeuGZVLeOG_gWPjg7LrA4u9Mq5kJfa84XA4l7-vwX3L534M65oSpQ/exec';
+        // GANTI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
+        const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwH8BLTrck4Hqhs3duDGXgRMjeBS4AV3os2Pyoi5R7CbNLGlVDo3nC5L110IbHspFJn/exec';
 
         let modelsLoaded = false;
+        let faceMatcher = null;
 
         function startVideo() {
             navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false })
                 .then((stream) => {
                     video.srcObject = stream;
-                    loadingText.innerText = "Kamera aktif. Memuat Model AI...";
-                    loadModels();
+                    loadingText.innerText = "Memuat Model AI & Database Siswa...";
+                    initSystem();
                 })
                 .catch((err) => {
                     console.error("Gagal membuka kamera: ", err);
@@ -58,33 +58,68 @@
                 });
         }
 
-        async function loadModels() {
+        async function initSystem() {
             const MODEL_URL = 'https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights';
-            
+
             try {
-                // Memuat model dengan fungsi standar unpkg
+                if (!GOOGLE_SCRIPT_URL.startsWith('http')) {
+                    throw new Error("URL Google Apps Script belum diisi di kode.");
+                }
+
                 await faceapi.loadSsdMobilenetv1Model(MODEL_URL);
                 await faceapi.loadFaceLandmarkModel(MODEL_URL);
                 await faceapi.loadFaceRecognitionModel(MODEL_URL);
-                
+
+                loadingText.innerText = "Mengambil data wajah dari Spreadsheet...";
+                const response = await fetch(GOOGLE_SCRIPT_URL);
+                if (!response.ok) {
+                    throw new Error("Gagal mengambil data dari Google Apps Script.");
+                }
+
+                const daftarSiswa = await response.json();
+                if (!Array.isArray(daftarSiswa) || daftarSiswa.length === 0) {
+                    throw new Error("Data di tab Data_Siswa kosong atau belum terbaca.");
+                }
+
+                const labeledFaceDescriptors = [];
+                for (let i = 0; i < daftarSiswa.length; i++) {
+                    const siswa = daftarSiswa[i];
+                    loadingText.innerText = `Memproses wajah (${i + 1}/${daftarSiswa.length}): ${siswa.nama}...`;
+
+                    try {
+                        const img = await faceapi.fetchImage(siswa.foto);
+                        const detection = await faceapi.detectSingleFace(img).withFaceLandmarks().withFaceDescriptor();
+
+                        if (detection) {
+                            const label = `${siswa.nis} | ${siswa.nama} | ${siswa.kelas}`;
+                            labeledFaceDescriptors.push(new faceapi.LabeledFaceDescriptors(label, [detection.descriptor]));
+                        } else {
+                            console.warn(`Wajah tidak jelas pada foto: ${siswa.nama}`);
+                        }
+                    } catch (imgErr) {
+                        console.warn(`Gagal memuat foto ${siswa.nama}:`, imgErr);
+                    }
+                }
+
+                if (labeledFaceDescriptors.length === 0) {
+                    throw new Error("Tidak ada foto yang berhasil dideteksi wajahnya. Periksa link foto & izin akses Google Drive.");
+                }
+
+                faceMatcher = new faceapi.FaceMatcher(labeledFaceDescriptors, 0.58);
                 modelsLoaded = true;
                 loadingText.style.display = 'none';
-                statusBox.innerText = "Sistem Siap! Arahkan wajah ke kamera.";
+                statusBox.innerText = `Sistem Siap! (${labeledFaceDescriptors.length} wajah aktif). Silakan hadap kamera.`;
                 statusBox.className = "p-3 rounded-lg bg-blue-50 text-blue-700 font-medium text-sm";
+
             } catch (error) {
-                console.error("Gagal memuat model AI:", error);
+                console.error("Error inisialisasi:", error);
                 loadingText.style.display = 'none';
-                statusBox.innerText = "Detail Error AI: " + error.message;
+                statusBox.innerText = "Kendala: " + error.message;
                 statusBox.className = "p-3 rounded-lg bg-red-50 text-red-700 font-medium text-sm";
             }
         }
 
         async function catatKehadiran(nis, nama, kelas) {
-            if (!GOOGLE_SCRIPT_URL.includes('http')) {
-                console.warn("URL Google Script belum diatur.");
-                return;
-            }
-
             try {
                 await fetch(GOOGLE_SCRIPT_URL, {
                     method: 'POST',
@@ -92,9 +127,6 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ nis, nama, kelas, status: 'Hadir' })
                 });
-                
-                statusBox.innerText = `Berhasil Absen: ${nama} (${kelas}) 🎉`;
-                statusBox.className = "p-3 rounded-lg bg-green-50 text-green-700 font-medium text-sm";
             } catch (error) {
                 console.error("Gagal mengirim data:", error);
             }
@@ -108,23 +140,32 @@
             let isSending = false;
 
             setInterval(async () => {
-                if (!modelsLoaded) return;
+                if (!modelsLoaded || !faceMatcher) return;
 
-                const detections = await faceapi.detectSingleFace(video).withFaceLandmarks().withFaceDescriptor();
-                
+                const detection = await faceapi.detectSingleFace(video).withFaceLandmarks().withFaceDescriptor();
                 const ctx = canvas.getContext('2d');
                 ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-                if (detections) {
-                    if (!isSending) {
-                        statusBox.innerText = "Wajah terdeteksi, mencatat kehadiran...";
-                        statusBox.className = "p-3 rounded-lg bg-yellow-50 text-yellow-700 font-medium text-sm";
-                        
-                        isSending = true;
-                        // Simulasi absen uji coba (Nanti kita buatkan sistem data wajah siswa asli)
-                        await catatKehadiran("1001", "Contoh Siswa", "XII IPA 1");
+                if (detection) {
+                    const bestMatch = faceMatcher.findBestMatch(detection.descriptor);
 
-                        setTimeout(() => { isSending = false; }, 10000);
+                    if (bestMatch.label !== "unknown") {
+                        const [nis, nama, kelas] = bestMatch.label.split(" | ");
+
+                        if (!isSending) {
+                            statusBox.innerText = `Berhasil Absen: ${nama} (${kelas}) 🎉`;
+                            statusBox.className = "p-3 rounded-lg bg-green-50 text-green-700 font-medium text-sm";
+
+                            isSending = true;
+                            await catatKehadiran(nis, nama, kelas);
+
+                            setTimeout(() => { isSending = false; }, 15000);
+                        }
+                    } else {
+                        if (!isSending) {
+                            statusBox.innerText = "Wajah terdeteksi, tetapi belum cocok dengan data di Spreadsheet.";
+                            statusBox.className = "p-3 rounded-lg bg-yellow-50 text-yellow-700 font-medium text-sm";
+                        }
                     }
                 } else {
                     if (!isSending) {
