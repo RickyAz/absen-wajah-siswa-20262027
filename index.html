@@ -37,7 +37,7 @@
         const loadingText = document.getElementById('loading');
         const statusBox = document.getElementById('status-box');
 
-        // GANTI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
+        // GANTI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA (/exec)
         const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz7wvgVzSci96X4KjK3Z9EgQceSRKESRSUrsOYbmCKwcZNQ-KnPXHCGiaiiNBUqHm2u/exec';
 
         let modelsLoaded = false;
@@ -56,6 +56,48 @@
                     statusBox.innerText = "Error Kamera: " + err.message;
                     statusBox.className = "p-3 rounded-lg bg-red-50 text-red-700 font-medium text-sm";
                 });
+        }
+
+        function loadSingleImage(url) {
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                img.crossOrigin = "anonymous";
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error("Gagal memuat gambar: " + url));
+                img.src = url;
+            });
+        }
+
+        function extractDriveId(url) {
+            if (!url) return null;
+            const matchD = url.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+            if (matchD && matchD[1]) return matchD[1];
+            const matchId = url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+            if (matchId && matchId[1]) return matchId[1];
+            return null;
+        }
+
+        async function loadStudentImageWithFallback(fotoUrl) {
+            const candidates = [fotoUrl];
+            const fileId = extractDriveId(fotoUrl);
+
+            if (fileId) {
+                const alt1 = `https://lh3.googleusercontent.com/d/${fileId}`;
+                const alt2 = `https://drive.google.com/thumbnail?id=${fileId}&sz=w800`;
+                if (!candidates.includes(alt1)) candidates.push(alt1);
+                if (!candidates.includes(alt2)) candidates.push(alt2);
+            }
+
+            let lastError = null;
+            for (const candidateUrl of candidates) {
+                try {
+                    return await loadSingleImage(candidateUrl);
+                } catch (err) {
+                    lastError = err;
+                }
+            }
+
+            throw lastError || new Error("Semua alternatif URL gambar gagal dimuat.");
         }
 
         async function initSystem() {
@@ -77,8 +119,6 @@
                 }
 
                 const result = await response.json();
-
-                // Mendukung format baru { ok, data, kendala } maupun array langsung
                 const daftarSiswa = Array.isArray(result) ? result : (result.data || []);
 
                 if (!Array.isArray(result) && result.ok === false) {
@@ -98,14 +138,17 @@
                     loadingText.innerText = `Memproses wajah (${i + 1}/${daftarSiswa.length}): ${siswa.nama}...`;
 
                     try {
-                        const img = await faceapi.fetchImage(siswa.foto);
-                        const detection = await faceapi.detectSingleFace(img).withFaceLandmarks().withFaceDescriptor();
+                        const img = await loadStudentImageWithFallback(siswa.foto);
+                        const detection = await faceapi
+                            .detectSingleFace(img)
+                            .withFaceLandmarks()
+                            .withFaceDescriptor();
 
                         if (detection) {
                             const label = `${siswa.nis} | ${siswa.nama} | ${siswa.kelas}`;
                             labeledFaceDescriptors.push(new faceapi.LabeledFaceDescriptors(label, [detection.descriptor]));
                         } else {
-                            console.warn(`Wajah tidak jelas pada foto: ${siswa.nama}`);
+                            console.warn(`Wajah tidak terdeteksi pada foto: ${siswa.nama}`);
                         }
                     } catch (imgErr) {
                         console.warn(`Gagal memuat foto ${siswa.nama}:`, imgErr);
