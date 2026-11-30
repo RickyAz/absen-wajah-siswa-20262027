@@ -38,7 +38,7 @@
         const statusBox = document.getElementById('status-box');
 
         // GANTI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
-        const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwH8BLTrck4Hqhs3duDGXgRMjeBS4AV3os2Pyoi5R7CbNLGlVDo3nC5L110IbHspFJn/exec';
+        const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx90zl1PXJ0pSOrov-AnyvzzlSl8Y_6ZRuY9rGoCYz_vDOYcDQm7vFr7Sv5jA_9fSxe/exec';
 
         let modelsLoaded = false;
         let faceMatcher = null;
@@ -163,7 +163,7 @@
                         }
                     } else {
                         if (!isSending) {
-                            statusBox.innerText = "Wajah terdeteksi, tetapi belum cocok dengan data di Spreadsheet.";
+                            statusBox.innerText = "Wajah tidak dikenali di database.";
                             statusBox.className = "p-3 rounded-lg bg-yellow-50 text-yellow-700 font-medium text-sm";
                         }
                     }
